@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/bilias20232022-star/Tapewright/security/advisories/new
+    about: Report privately, never in a public issue.
+  - name: Grok API questions
+    url: https://docs.grok.com
+    about: Questions about the API itself (models, pricing, keys) belong with xAI's docs.

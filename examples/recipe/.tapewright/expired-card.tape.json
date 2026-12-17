@@ -1,0 +1,159 @@
+{
+  "format": "tapewright.cassette",
+  "schema_version": 1,
+  "checksum": "5a9b2999ac1666af780c72a892cea133f302b53ea82fb67f2ba2e94335ad8006",
+  "body": {
+    "meta": {
+      "created_at": "2026-12-11T23:33:10+00:00",
+      "updated_at": "2026-12-11T23:33:10+00:00",
+      "tapewright_version": "0.1.0",
+      "provenance": {
+        "api": "https://api.x.ai/v1",
+        "model": "simulated-grok",
+        "style": "responses",
+        "note": "SIMULATED sample cassette (not a live Grok run); recording of the two-stage agent for the smoke test"
+      }
+    },
+    "interactions": [
+      {
+        "cache_key": "ab2463d681ac319e0fd7353a6b8793a71617a3494f419a5a75d1936656e8fce1",
+        "request": {
+          "path": "/responses",
+          "body": {
+            "model": "simulated-grok",
+            "input": [
+              {
+                "role": "system",
+                "content": "You are the planning stage of an automated repair agent. Read the problem statement and repository context, then produce a minimal, ordered plan. Only name files that exist in the provided context, or a new file whose path you state precisely. Do not write code yet."
+              },
+              {
+                "role": "user",
+                "content": "PROBLEM:\nGET /charge with an expired card returns HTTP 500 (an unhandled ExpiredCard exception). It should return HTTP 402 with a JSON body whose `error` field mentions that the card is expired. tests/test_checkout.py::test_expired_card_is_a_client_error_not_a_crash captures the expectation.\n\nFILES:\n--- app/api.py\n\"\"\"A dependency-free HTTP-ish boundary that maps domain errors to status codes.\"\"\"\n\nfrom __future__ import annotations\n\nfrom app.models import Card, ChargeError, DuplicateCharge, ExpiredCard\nfrom app.payments import charge\n\n\ndef charge_endpoint(card: Card, amount_cents: int, order_id: str) -> tuple[int, dict]:\n    try:\n        result = charge(card, amount_cents, order_id)\n    except ExpiredCard:\n        return 500, {\"error\": \"internal server error\"}  # BUG: should be 402\n    except DuplicateCharge as exc:\n        return 409, {\"error\": f\"duplicate charge for {exc}\"}\n    except ChargeError as exc:\n        return 400, {\"error\": str(exc)}\n    return 200, {\"reference\": result.reference, \"amount_cents\": result.amount_cents}\n\n--- app/payments.py\n\"\"\"Charge endpoint. Deliberately buggy: expired cards raise an unhandled error.\n\nThe bug is the target of the example: ``charge`` never checks card expiry, so a\nstale card reaches the processor, which raises ``ExpiredCard`` — an unhandled\nexception that surfaces to the caller as HTTP 500 instead of a 402.\n\"\"\"\n\nfrom __future__ import annotations\n\nfrom app.models import Card, ChargeResult, DuplicateCharge, ExpiredCard\n\nCHARGED: dict[str, str] = {}\n\n\ndef charge(card: Card, amount_cents: int, order_id: str) -> ChargeResult:\n    if order_id in CHARGED:\n        raise DuplicateCharge(order_id)\n    if card.is_expired():\n        raise ExpiredCard(card.last4)\n    CHARGED[order_id] = f\"ch_{len(CHARGED) + 1}\"\n    return ChargeResult(ok=True, amount_cents=amount_cents, reference=CHARGED[order_id])\n\n--- app/models.py\n\"\"\"Domain objects for the toy checkout service the repair example works on.\"\"\"\n\nfrom __future__ import annotations\n\nfrom dataclasses import dataclass\n\n\n@dataclass(slots=True)\nclass Card:\n    last4: str\n    exp_month: int\n    exp_year: int\n\n    def is_expired(self, today_year: int = 2026, today_month: int = 12) -> bool:\n        \"\"\"True when the card's expiry month is in the past.\"\"\"\n        return (self.exp_year, self.exp_month) < (today_year, today_month)\n\n\nclass ChargeError(Exception):\n    \"\"\"Base class for anything that can go wrong while charging.\"\"\"\n\n\nclass ExpiredCard(ChargeError):\n    \"\"\"The card expired before the charge was attempted.\"\"\"\n\n\nclass DuplicateCharge(ChargeError):\n    \"\"\"The card was already charged for this order.\"\"\"\n\n\n@dataclass(slots=True)\nclass ChargeResult:\n    ok: bool\n    amount_cents: int\n    reference: str\n\n--- tests/test_checkout.py\n\"\"\"The failing test that motivates the repair example.\"\"\"\n\nfrom app.api import charge_endpoint\nfrom app.models import Card\n\n\ndef test_expired_card_is_a_client_error_not_a_crash():\n    card = Card(last4=\"4242\", exp_month=1, exp_year=2024)\n    status, body = charge_endpoint(card, 2500, order_id=\"ord_1\")\n    assert status == 402, f\"expired cards should be rejected with 402, got {status}: {body}\"\n    assert \"expired\" in body[\"error\"].lower()\n\n\ndef test_valid_card_charges_once():\n    card = Card(last4=\"4242\", exp_month=12, exp_year=2030)\n    status, body = charge_endpoint(card, 2500, order_id=\"ord_2\")\n    assert status == 200\n    assert body[\"reference\"].startswith(\"ch_\")\n"
+              }
+            ],
+            "store": false,
+            "text": {
+              "format": {
+                "type": "json_schema",
+                "name": "plan",
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "summary": {
+                      "type": "string",
+                      "description": "One sentence describing the change."
+                    },
+                    "steps": {
+                      "type": "array",
+                      "minItems": 1,
+                      "maxItems": 12,
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "file": {
+                            "type": "string",
+                            "description": "Path relative to the repo root."
+                          },
+                          "intent": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "file",
+                          "intent"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "risk": {
+                      "type": "string",
+                      "enum": [
+                        "low",
+                        "medium",
+                        "high"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "summary",
+                    "steps",
+                    "risk"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        },
+        "response": {
+          "status": 200,
+          "headers": {},
+          "body": {
+            "id": "sim_resp",
+            "object": "response",
+            "model": "simulated-grok",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "sim_msg",
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "{\"summary\": \"Map ExpiredCard to HTTP 402 at the API boundary instead of letting it become a 500.\", \"steps\": [{\"file\": \"app/api.py\", \"intent\": \"Return 402 with an 'expired' error message.\"}, {\"file\": \"tests/test_checkout.py\", \"intent\": \"Confirm the expectation already covered.\"}], \"risk\": \"low\"}",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      {
+        "cache_key": "3a3c9c3ece64b749610dce26ad761ffba03a4cd5b50894218c145e44b959cbf7",
+        "request": {
+          "path": "/responses",
+          "body": {
+            "model": "simulated-grok",
+            "input": [
+              {
+                "role": "system",
+                "content": "You are the repair stage of an automated coding agent. Given the problem statement, the plan, and the repository context, output ONLY a unified diff (git format) that applies cleanly to the files shown. Preserve indentation exactly. Include 3 lines of context. Do not use file modes, renames, or binary patches. If the current code already satisfies the problem, reply with the single word NO_PATCH."
+              },
+              {
+                "role": "user",
+                "content": "PROBLEM:\nGET /charge with an expired card returns HTTP 500 (an unhandled ExpiredCard exception). It should return HTTP 402 with a JSON body whose `error` field mentions that the card is expired. tests/test_checkout.py::test_expired_card_is_a_client_error_not_a_crash captures the expectation.\n\nPLAN:\n{\n  \"summary\": \"Map ExpiredCard to HTTP 402 at the API boundary instead of letting it become a 500.\",\n  \"steps\": [\n    {\n      \"file\": \"app/api.py\",\n      \"intent\": \"Return 402 with an 'expired' error message.\"\n    },\n    {\n      \"file\": \"tests/test_checkout.py\",\n      \"intent\": \"Confirm the expectation already covered.\"\n    }\n  ],\n  \"risk\": \"low\"\n}\n\nFILES:\n--- app/api.py\n\"\"\"A dependency-free HTTP-ish boundary that maps domain errors to status codes.\"\"\"\n\nfrom __future__ import annotations\n\nfrom app.models import Card, ChargeError, DuplicateCharge, ExpiredCard\nfrom app.payments import charge\n\n\ndef charge_endpoint(card: Card, amount_cents: int, order_id: str) -> tuple[int, dict]:\n    try:\n        result = charge(card, amount_cents, order_id)\n    except ExpiredCard:\n        return 500, {\"error\": \"internal server error\"}  # BUG: should be 402\n    except DuplicateCharge as exc:\n        return 409, {\"error\": f\"duplicate charge for {exc}\"}\n    except ChargeError as exc:\n        return 400, {\"error\": str(exc)}\n    return 200, {\"reference\": result.reference, \"amount_cents\": result.amount_cents}\n\n--- app/payments.py\n\"\"\"Charge endpoint. Deliberately buggy: expired cards raise an unhandled error.\n\nThe bug is the target of the example: ``charge`` never checks card expiry, so a\nstale card reaches the processor, which raises ``ExpiredCard`` — an unhandled\nexception that surfaces to the caller as HTTP 500 instead of a 402.\n\"\"\"\n\nfrom __future__ import annotations\n\nfrom app.models import Card, ChargeResult, DuplicateCharge, ExpiredCard\n\nCHARGED: dict[str, str] = {}\n\n\ndef charge(card: Card, amount_cents: int, order_id: str) -> ChargeResult:\n    if order_id in CHARGED:\n        raise DuplicateCharge(order_id)\n    if card.is_expired():\n        raise ExpiredCard(card.last4)\n    CHARGED[order_id] = f\"ch_{len(CHARGED) + 1}\"\n    return ChargeResult(ok=True, amount_cents=amount_cents, reference=CHARGED[order_id])\n\n--- app/models.py\n\"\"\"Domain objects for the toy checkout service the repair example works on.\"\"\"\n\nfrom __future__ import annotations\n\nfrom dataclasses import dataclass\n\n\n@dataclass(slots=True)\nclass Card:\n    last4: str\n    exp_month: int\n    exp_year: int\n\n    def is_expired(self, today_year: int = 2026, today_month: int = 12) -> bool:\n        \"\"\"True when the card's expiry month is in the past.\"\"\"\n        return (self.exp_year, self.exp_month) < (today_year, today_month)\n\n\nclass ChargeError(Exception):\n    \"\"\"Base class for anything that can go wrong while charging.\"\"\"\n\n\nclass ExpiredCard(ChargeError):\n    \"\"\"The card expired before the charge was attempted.\"\"\"\n\n\nclass DuplicateCharge(ChargeError):\n    \"\"\"The card was already charged for this order.\"\"\"\n\n\n@dataclass(slots=True)\nclass ChargeResult:\n    ok: bool\n    amount_cents: int\n    reference: str\n\n--- tests/test_checkout.py\n\"\"\"The failing test that motivates the repair example.\"\"\"\n\nfrom app.api import charge_endpoint\nfrom app.models import Card\n\n\ndef test_expired_card_is_a_client_error_not_a_crash():\n    card = Card(last4=\"4242\", exp_month=1, exp_year=2024)\n    status, body = charge_endpoint(card, 2500, order_id=\"ord_1\")\n    assert status == 402, f\"expired cards should be rejected with 402, got {status}: {body}\"\n    assert \"expired\" in body[\"error\"].lower()\n\n\ndef test_valid_card_charges_once():\n    card = Card(last4=\"4242\", exp_month=12, exp_year=2030)\n    status, body = charge_endpoint(card, 2500, order_id=\"ord_2\")\n    assert status == 200\n    assert body[\"reference\"].startswith(\"ch_\")\n"
+              }
+            ],
+            "store": false
+          }
+        },
+        "response": {
+          "status": 200,
+          "headers": {},
+          "body": {
+            "id": "sim_resp",
+            "object": "response",
+            "model": "simulated-grok",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "sim_msg",
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "--- a/app/api.py\n+++ b/app/api.py\n@@ -9,10 +9,10 @@\n def charge_endpoint(card: Card, amount_cents: int, order_id: str) -> tuple[int, dict]:\n     try:\n         result = charge(card, amount_cents, order_id)\n     except ExpiredCard:\n-        return 500, {\"error\": \"internal server error\"}  # BUG: should be 402\n+        return 402, {\"error\": f\"card {card.last4} is expired\"}\n     except DuplicateCharge as exc:\n         return 409, {\"error\": f\"duplicate charge for {exc}\"}\n     except ChargeError as exc:\n         return 400, {\"error\": str(exc)}\n     return 200, {\"reference\": result.reference, \"amount_cents\": result.amount_cents}\n",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    ]
+  }
+}

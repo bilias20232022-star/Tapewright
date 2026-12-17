@@ -1,0 +1,42 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# Local configuration and secrets — never commit these
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Recorded cassettes are *meant* to be committed (that is the point of the
+# tool). Only the default local scratch directory is ignored. Negation rules
+# cannot re-include a file whose parent directory is excluded, so the sample
+# cassettes the examples ship with live under explicitly un-ignored paths.
+/.tapewright/
+examples/.tapewright/*
+!examples/.tapewright/*.tape.json
+examples/recipe/.tapewright/*
+!examples/recipe/.tapewright/*.tape.json
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/
+.probe/
+
+# CI scratch output
+pytest.log
+results.xml
+probe.py

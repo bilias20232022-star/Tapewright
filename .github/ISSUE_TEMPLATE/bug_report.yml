@@ -1,0 +1,48 @@
+name: Bug report
+description: Something is broken or behaves unexpectedly
+labels: ["bug", "needs triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Please **do not** paste API keys or unscrubbed
+        cassettes — run `tapewright scrub file.tape.json` first. Security issues
+        belong in a private advisory, not here (see SECURITY.md).
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you expected, what you got, and the exact error text.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Minimal reproduction
+      description: |
+        Ideally a short script plus, if relevant, a scrubbed cassette. The single
+        most useful thing you can attach is a command and its full output.
+      render: shell
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Mode
+      options: [replay, record, once, live, passthrough, not sure]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: tapewright version
+      description: Output of `tapewright --version`
+    validations:
+      required: true
+  - type: input
+    id: python
+    attributes:
+      label: Python version and OS
+      placeholder: "3.12.1 on macOS 15.2"
+    validations:
+      required: true

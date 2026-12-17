@@ -1,0 +1,292 @@
+name: Release
+
+# Builds, independently verifies, and only then uploads a distribution to PyPI.
+#
+# Publishing uses GitHub Actions OIDC Trusted Publishing. No long-lived PyPI
+# credential is stored in GitHub: the publish job receives an OIDC identity
+# token, exchanges it for a short-lived project-scoped PyPI token, and uploads.
+# That token is valid for minutes and cannot be replayed from outside this run.
+#
+# The publisher is configured once on PyPI, by a repository owner, before or
+# after the project exists:
+#
+#   PyPI -> Account -> Publishing -> Add a pending publisher
+#     owner       bilias20232022-star
+#     repository  Tapewright
+#     workflow    release.yml
+#     environment pypi
+#
+# A *pending* publisher may be configured before the project exists: the first
+# successful upload through it creates the project and converts the pending
+# publisher into a normal one. It does **not** reserve the name -- if another
+# account registers `tapewright` first, the pending publisher is invalidated --
+# so configuring one is not a claim of ownership and creates nothing by itself.
+#
+# If PyPI rejects the exchange, the failure is `invalid-publisher`: the workflow
+# is permitted to mint an OIDC token, but no publisher matches its claims. The
+# step fails loudly rather than skipping, because a release that silently does
+# nothing is worse than one that fails.
+#
+# Every third-party action below is pinned to a full commit SHA with the
+# release it was cut from recorded beside it. A mutable tag can be moved; a
+# SHA cannot, so a compromised upstream tag cannot silently change what this
+# workflow runs while it holds a PyPI publishing identity.
+#
+#   git tag -a v0.2.3 -m "tapewright 0.2.3" && git push origin v0.2.3
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and verify only; never upload"
+        type: boolean
+        default: true
+
+# Least privilege by default. The publish job widens only its own token scope.
+permissions:
+  contents: read
+
+# Two releases of one tag must never interleave; a queued run waits rather
+# than cancelling a half-published upload.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: build and verify the distribution
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # The tag being released is the thing that must match the package.
+          # A shallow fetch is enough because the comparison below only reads
+          # the ref name, but full history keeps `git describe` honest.
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install build tooling
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e '.[dev]' twine
+      - name: The tag, the package and the checkout must agree
+        id: version
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version=$(python -c "import tapewright; print(tapewright.__version__)")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "package version: $version"
+          if [[ "$REF_NAME" == v* ]]; then
+            tag="${REF_NAME#v}"
+            echo "tag version: $tag"
+            if [[ "$tag" != "$version" ]]; then
+              echo "::error::tag $REF_NAME does not match package version $version"
+              exit 1
+            fi
+          else
+            echo "manual run on ${REF_NAME}; no tag to compare"
+          fi
+          # The source being built must be the commit that was reviewed.
+          echo "commit: $(git rev-parse HEAD)"
+          test -z "$(git status --porcelain)" || {
+            echo "::error::the working tree is dirty; refusing to build an unreviewed tree"
+            exit 1
+          }
+      - name: Run the suite before packaging anything
+        run: python -m pytest -q
+      - name: Build
+        run: python -m build
+      - name: Validate metadata
+        run: python -m twine check --strict dist/*
+      - name: The wheel must not ship the test suite
+        run: |
+          python - <<'PY'
+          import glob
+          import sys
+          import zipfile
+
+          wheel = glob.glob("dist/*.whl")[0]
+          names = zipfile.ZipFile(wheel).namelist()
+          offenders = [n for n in names if n.split("/")[0] in {"tests", "scripts", ".github"}]
+          if offenders:
+              sys.exit(f"the wheel ships repository-only material: {offenders}")
+          for required in ("tapewright/__init__.py", "tapewright/py.typed"):
+              if required not in names:
+                  sys.exit(f"the wheel is missing {required}")
+          print(f"wheel ok: {len(names)} files, no test suite or CI material")
+          PY
+      - name: The sdist must carry the files its own suite needs
+        run: |
+          python - <<'PY'
+          import glob
+          import tarfile
+          import sys
+
+          sdist = glob.glob("dist/*.tar.gz")[0]
+          with tarfile.open(sdist) as archive:
+              names = archive.getnames()
+          root = names[0].split("/")[0]
+          required = {
+              f"{root}/tests/__init__.py",
+              f"{root}/tests/conftest.py",
+              f"{root}/tests/test_audit_followups.py",
+              f"{root}/pyproject.toml",
+              f"{root}/MANIFEST.in",
+              f"{root}/README.md",
+              f"{root}/LICENSE",
+          }
+          missing = sorted(required - set(names))
+          if missing:
+              sys.exit(f"the sdist is missing files its test suite needs: {missing}")
+          if any(n.endswith(".pyc") or "__pycache__" in n for n in names):
+              sys.exit("the sdist ships bytecode caches")
+          print(f"sdist ok: {len(names)} entries, test plumbing present")
+          PY
+      - name: Record the artifact digests
+        run: |
+          python - <<'PY'
+          import glob
+          import hashlib
+          import json
+          import os
+
+          digest = {}
+          for path in sorted(glob.glob("dist/*")):
+              digest[os.path.basename(path)] = hashlib.sha256(open(path, "rb").read()).hexdigest()
+          with open("dist/SHA256SUMS", "w", encoding="utf-8", newline="\n") as handle:
+              for name, value in digest.items():
+                  handle.write(f"{value}  {name}\n")
+          print(open("dist/SHA256SUMS", encoding="utf-8").read(), end="")
+          PY
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  verify:
+    name: independently verify the built artifacts
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: dist
+          path: dist/
+      - name: The artifact set is unchanged and installs cleanly
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -c SHA256SUMS)
+          python -m venv /tmp/release-verify
+          /tmp/release-verify/bin/pip install --upgrade pip
+          /tmp/release-verify/bin/pip install dist/*.whl
+          /tmp/release-verify/bin/pip check
+          /tmp/release-verify/bin/python -c "
+          import tapewright, sys
+          print('installed:', tapewright.__version__, tapewright.__file__)
+          assert tapewright.__version__ == '${{ needs.build.outputs.version }}', tapewright.__version__
+          assert 'site-packages' in tapewright.__file__
+          assert len(tapewright.__all__) == 26, len(tapewright.__all__)
+          "
+          /tmp/release-verify/bin/tapewright --version
+          /tmp/release-verify/bin/tapewright verify $(git ls-files '*.tape.json')
+      - name: The sdist installs and imports from a clean directory
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/sdist-check && mkdir -p /tmp/sdist-check
+          tar xzf dist/*.tar.gz -C /tmp/sdist-check
+          cd /tmp/sdist-check/tapewright-*/
+          python -m venv /tmp/sdist-check-venv
+          /tmp/sdist-check-venv/bin/pip install --upgrade pip
+          /tmp/sdist-check-venv/bin/pip install .
+          /tmp/sdist-check-venv/bin/python -c "
+          import tapewright
+          print('sdist install:', tapewright.__version__, tapewright.__file__)
+          assert tapewright.__version__ == '${{ needs.build.outputs.version }}'
+          "
+          /tmp/sdist-check-venv/bin/tapewright --version
+
+  publish:
+    name: publish to PyPI
+    needs: [build, verify]
+    if: startsWith(github.ref, 'refs/tags/v') && inputs.dry_run != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The `pypi` environment is the deployment gate: its reviewers, if any, are
+    # consulted here, and the environment name must match the pending publisher
+    # configured on PyPI.
+    environment:
+      name: pypi
+      url: https://pypi.org/project/tapewright/
+    permissions:
+      contents: read
+      # Trusted publishing. This job never needs repository contents beyond
+      # reading the downloaded artifact.
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: dist
+          path: dist/
+      # The artifact carries dist/SHA256SUMS so the verify job can prove the
+      # bytes it installs are the bytes that were built. The publisher action
+      # globs every file in packages-dir and hands them all to twine; twine
+      # rejects a non-distribution with a local InvalidDistribution error. That
+      # check runs after the OIDC exchange, so a failure here leaves an empty
+      # PyPI project behind. Keep the manifest out of the upload directory.
+      # The staging directory is recreated rather than reused, so a leftover
+      # file from any earlier step cannot reach the upload; the counts fail
+      # closed unless the build produced exactly one wheel and one sdist.
+      - name: Separate the distributions from the digest manifest
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -c SHA256SUMS)
+          rm -rf -- dist-publish
+          mkdir -p dist-publish
+          wheel_count=$(find dist -maxdepth 1 -type f -name '*.whl' | wc -l)
+          sdist_count=$(find dist -maxdepth 1 -type f -name '*.tar.gz' | wc -l)
+          if [ "$wheel_count" -ne 1 ] || [ "$sdist_count" -ne 1 ]; then
+            echo "::error::expected exactly one wheel and one sdist, found ${wheel_count} wheel(s) and ${sdist_count} sdist(s)"
+            exit 1
+          fi
+          cp dist/*.whl dist/*.tar.gz dist-publish/
+          (cd dist-publish && sha256sum -c ../dist/SHA256SUMS)
+          ls -l dist-publish
+      - name: Refuse to overwrite an existing release
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          code=$(curl -sS -o /tmp/pypi-version.json -w '%{http_code}' \
+            "https://pypi.org/pypi/tapewright/${VERSION}/json")
+          echo "PyPI lookup for ${VERSION}: HTTP ${code}"
+          if [ "$code" != "404" ]; then
+            echo "::error::tapewright ${VERSION} already exists on PyPI (HTTP ${code}); refusing to overwrite it"
+            exit 1
+          fi
+      - name: Publish
+        # Pinned to the release/v1.14 commit. No `password` is passed: the
+        # action authenticates with the OIDC token minted by the id-token: write
+        # permission above. A silent skip would report success for a version
+        # that never became installable, so none is requested here.
+        # `packages-dir` points at the isolated directory, not `dist/`: the
+        # latter also holds SHA256SUMS, which twine would reject as a
+        # non-distribution after the OIDC exchange had already succeeded.
+        with:
+          packages-dir: dist-publish
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1.14

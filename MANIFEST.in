@@ -1,0 +1,41 @@
+# Source distribution contents.
+#
+# The sdist must be independently testable: unpack it in a clean directory, install
+# the dev extra, and run the suite. Without this file setuptools includes
+# ``tests/test_*.py`` (via its default ``test/test*.py`` patterns) but *not*
+# ``tests/__init__.py`` or ``tests/conftest.py``. The suite then fails at
+# collection with "attempted relative import with no known parent package",
+# which is how this was found: the published sdist could not run its own tests.
+
+include LICENSE
+include NOTICE
+include README.md
+include CHANGELOG.md
+
+# Test package plumbing: the files the default patterns miss.
+recursive-include tests *.py
+
+# Documentation, including the design notes the tests reference.
+recursive-include docs *.md
+
+# Project meta files contributors expect to find in an sdist.
+include CONTRIBUTING.md
+include SECURITY.md
+include CODE_OF_CONDUCT.md
+
+# Packaging config.
+include pyproject.toml
+
+# Scripts that CI and the skip audit run from a checkout.
+recursive-include scripts *.py
+
+# Examples are referenced by the docs and by tests.
+recursive-include examples *.py
+recursive-include examples *.md
+recursive-include examples *.json
+
+# Never ship caches or build output.
+global-exclude __pycache__
+global-exclude *.py[cod]
+global-exclude .pytest_cache
+global-exclude *.egg-info
